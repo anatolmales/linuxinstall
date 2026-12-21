@@ -6,7 +6,7 @@ curl -sL https://raw.githubusercontent.com/anatolmales/linuxinstall/main/install
 
 #Настройки bash
 <code>
-wget -qO- https://raw.githubusercontent.com/anatolmales/linuxinstall/main/setup-bash-tmux.sh | bash
+wget -qO- https://raw.githubusercontent.com/anatolmales/linuxinstall/main/setup-bash-tmux.sh | bash && exec env SHELL=/bin/bash /bin/bash
 </code>
 
 <code>
