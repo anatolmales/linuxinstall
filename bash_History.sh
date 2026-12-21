@@ -33,4 +33,16 @@ else
 fi
 wget -O /etc/tmux.conf https://raw.githubusercontent.com/anatolmales/linuxinstall/main/tmux.conf
 
+
+cat >> /root/.bashrc <<'EOF'
+
+# Custom FQDN prompt
+if [[ $- == *i* ]]; then
+    SERVER_FQDN="$(hostname -f 2>/dev/null || hostname)"
+    PS1='\[\e[1;31m\]\u\[\e[0m\]@\[\e[1;36m\]'"$SERVER_FQDN"'\[\e[0m\]:\[\e[1;33m\]\w\[\e[0m\]\$ '
+fi
+EOF
+
+source /root/.bashrc
+
 echo ">>> Настройка завершена!"
