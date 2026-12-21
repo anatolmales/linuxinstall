@@ -11,6 +11,7 @@ echo "=========================================="
 echo "  Bash and tmux setup"
 echo "  Server: $(hostname -f 2>/dev/null || hostname)"
 echo "=========================================="
+chsh -s /bin/bash root
 
 # Проверка прав
 if [[ $EUID -ne 0 ]]; then
