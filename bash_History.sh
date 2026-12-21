@@ -2,31 +2,117 @@
 
 set -euo pipefail
 
-BASHRC="$HOME/.bashrc"
-TMUX_CONF="/etc/tmux.conf"
-TMUX_URL="https://raw.githubusercontent.com/anatolmales/linuxinstall/main/tmux.conf"
-DATE=$(date +%F_%H-%M-%S)
+# ==========================================
+# ROOT CHECK
+# ==========================================
 
-echo "=========================================="
-echo "  Bash and tmux setup"
-echo "  Server: $(hostname -f 2>/dev/null || hostname)"
-echo "=========================================="
-chsh -s /bin/bash root
-
-# Проверка прав
 if [[ $EUID -ne 0 ]]; then
     echo "ERROR: Run as root"
     exit 1
 fi
 
-# Установка необходимых пакетов
-if ! command -v tmux >/dev/null ||
-   ! command -v wget >/dev/null; then
-    apt-get update
-    apt-get install -y tmux wget
+ROOT_HOME="$(getent passwd root | cut -d: -f6)"
+
+BASHRC="${ROOT_HOME}/.bashrc"
+TMUX_CONF="/etc/tmux.conf"
+TMUX_URL="https://raw.githubusercontent.com/anatolmales/linuxinstall/main/tmux.conf"
+
+DATE=$(date +%F_%H-%M-%S)
+
+# ==========================================
+# OS DETECTION
+# ==========================================
+
+OS_NAME="Unknown Linux"
+
+if [[ -f /etc/os-release ]]; then
+    source /etc/os-release
+    OS_NAME="${PRETTY_NAME:-Linux}"
 fi
 
-# Резервное копирование
+echo "=========================================="
+echo "  Bash and tmux setup"
+echo "  Server: $(hostname -f 2>/dev/null || hostname)"
+echo "  OS: ${OS_NAME}"
+echo "=========================================="
+
+# ==========================================
+# PACKAGE MANAGER
+# ==========================================
+
+if command -v apt-get >/dev/null 2>&1; then
+    PKG_MANAGER="apt"
+
+elif command -v dnf >/dev/null 2>&1; then
+    PKG_MANAGER="dnf"
+
+elif command -v yum >/dev/null 2>&1; then
+    PKG_MANAGER="yum"
+
+else
+    echo "ERROR: Unsupported package manager"
+    exit 1
+fi
+
+install_packages() {
+    case "$PKG_MANAGER" in
+        apt)
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive \
+                apt-get install -y "$@"
+            ;;
+        dnf)
+            dnf install -y "$@"
+            ;;
+        yum)
+            yum install -y "$@"
+            ;;
+    esac
+}
+
+# ==========================================
+# INSTALL PACKAGES
+# ==========================================
+
+PACKAGES=()
+
+for PACKAGE in tmux wget; do
+    if ! command -v "$PACKAGE" >/dev/null 2>&1; then
+        PACKAGES+=("$PACKAGE")
+    fi
+done
+
+if [[ ${#PACKAGES[@]} -gt 0 ]]; then
+    echo ">>> Установка пакетов: ${PACKAGES[*]}"
+    install_packages "${PACKAGES[@]}"
+fi
+
+# ==========================================
+# DEFAULT SHELL
+# ==========================================
+
+echo ">>> Настройка оболочки по умолчанию"
+
+if [[ ! -x /bin/bash ]]; then
+    echo "ERROR: /bin/bash not found"
+    exit 1
+fi
+
+CURRENT_SHELL="$(getent passwd root | cut -d: -f7)"
+
+if [[ "$CURRENT_SHELL" != "/bin/bash" ]]; then
+    usermod -s /bin/bash root
+    echo ">>> Shell изменён: $CURRENT_SHELL -> /bin/bash"
+else
+    echo ">>> Bash уже установлен по умолчанию"
+fi
+
+# ==========================================
+# BACKUP
+# ==========================================
+
+echo ">>> Резервное копирование"
+
 touch "$BASHRC"
 
 cp -a "$BASHRC" "${BASHRC}.backup-${DATE}"
@@ -35,29 +121,36 @@ if [[ -f "$TMUX_CONF" ]]; then
     cp -a "$TMUX_CONF" "${TMUX_CONF}.backup-${DATE}"
 fi
 
-# Временные файлы
 WORK=$(mktemp -d)
 trap 'rm -rf -- "$WORK"' EXIT
 
-echo ">>> Настройка tmux"
+# ==========================================
+# TMUX CONFIGURATION
+# ==========================================
+
+echo ">>> Загрузка конфигурации tmux"
 
 wget -q --timeout=15 --tries=3 \
     -O "$WORK/tmux.conf" "$TMUX_URL"
 
-test -s "$WORK/tmux.conf"
+if [[ ! -s "$WORK/tmux.conf" ]]; then
+    echo "ERROR: Empty tmux configuration"
+    exit 1
+fi
 
-install -o root -g root -m 644 \
-    "$WORK/tmux.conf" "$TMUX_CONF"
+# ==========================================
+# BASH CONFIGURATION
+# ==========================================
 
 echo ">>> Настройка Bash"
 
-# Удаление предыдущей версии управляемого блока
+# Удаление предыдущего управляемого блока
 sed \
     -e '/^# BEGIN MALES BASH CONFIG$/,/^# END MALES BASH CONFIG$/d' \
-    -e '/^# Custom FQDN prompt$/,/^fi$/d' \
     "$BASHRC" > "$WORK/bashrc"
 
-# Удаление строк старой версии скрипта
+# Удаление отдельных строк старой конфигурации
+
 LINES=(
     "alias tm='tmux attach || tmux new'"
     'export HISTTIMEFORMAT="%h %d %H:%M:%S "'
@@ -97,11 +190,26 @@ if [[ $- == *i* ]]; then
     shopt -s histappend
     shopt -s checkwinsize
 
-    # Запись истории после каждой команды
-    # Сохраняем существующие обработчики PROMPT_COMMAND
+    # Bash >= 5.1 поддерживает PROMPT_COMMAND
+    # в виде массива.
+    # Для старых версий используем строку.
 
     if [[ "${PROMPT_COMMAND[*]-}" != *"history -a"* ]]; then
-        PROMPT_COMMAND+=('history -a')
+
+        if (( BASH_VERSINFO[0] > 5 ||
+              (BASH_VERSINFO[0] == 5 &&
+               BASH_VERSINFO[1] >= 1) )); then
+
+            PROMPT_COMMAND=(
+                "${PROMPT_COMMAND[@]}"
+                'history -a'
+            )
+
+        else
+
+            PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND}$'\n'}history -a"
+
+        fi
     fi
 
     # ==========================================
@@ -123,6 +231,7 @@ if [[ $- == *i* ]]; then
         HOST_COLOR=32
 
     else
+
         case "${SERVER_FQDN%%.*}" in
             mail*)      HOST_COLOR=32 ;;
             mx*|pmg*)   HOST_COLOR=33 ;;
@@ -130,6 +239,7 @@ if [[ $- == *i* ]]; then
             pbs*)       HOST_COLOR=34 ;;
             *)          HOST_COLOR=36 ;;
         esac
+
     fi
 
     # ==========================================
@@ -158,26 +268,53 @@ fi
 # END MALES BASH CONFIG
 EOF
 
-# Проверка синтаксиса
+# ==========================================
+# SYNTAX CHECK
+# ==========================================
+
+echo ">>> Проверка синтаксиса Bash"
+
 bash -n "$WORK/bashrc"
 
-# Применение
+# ==========================================
+# APPLY CONFIGURATION
+# ==========================================
+
 cat "$WORK/bashrc" > "$BASHRC"
 
-# Обновление существующего tmux
+install -o root -g root -m 644 \
+    "$WORK/tmux.conf" "$TMUX_CONF"
+
+# ==========================================
+# RELOAD TMUX
+# ==========================================
+
 if tmux list-sessions >/dev/null 2>&1; then
+
     if tmux source-file "$TMUX_CONF"; then
         echo ">>> Конфигурация tmux обновлена"
     else
         echo "WARNING: Ошибка применения tmux.conf"
     fi
+
 fi
+
+# ==========================================
+# RESULT
+# ==========================================
 
 echo
 echo "=========================================="
 echo "  Настройка завершена"
-echo "  Backup: ${BASHRC}.backup-${DATE}"
+echo "=========================================="
+echo "  OS:       ${OS_NAME}"
+echo "  Shell:    $(getent passwd root | cut -d: -f7)"
+echo "  Bash:     ${BASH_VERSION}"
+echo "  Tmux:     $(tmux -V)"
+echo "  Bashrc:   ${BASHRC}"
+echo "  Tmux:     ${TMUX_CONF}"
+echo "  Backup:   ${BASHRC}.backup-${DATE}"
 echo "=========================================="
 echo
 echo "Для применения выполните:"
-echo "source ~/.bashrc"
+echo "exec /bin/bash"
